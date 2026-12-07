@@ -11,6 +11,7 @@
 //! * CyberPanel, admin password; JSON `adminUser`/`adminPass`.
 //! * HestiaCP, `access_key:secret_key` hash, form API with `returncode`.
 //! * ISPConfig, remote user password; JSON remote API with session login.
+//!   Client login (`sso_url`): optional `sso_url` template, else panel `/login/`.
 use pelty_provisioning::http::call_raw;
 use pelty_provisioning::http::Method;
 use pelty_provisioning::util::{domain, enc, gen_password, md, short_username, str_or};
@@ -128,7 +129,29 @@ impl ProvisioningModule for IspConfig {
     }
 
     fn custom_actions(&self) -> &'static [&'static str] {
-        &[]
+        &["login"]
+    }
+
+    fn custom<'a>(
+        &'a self,
+        server: &'a ServerConn,
+        svc: &'a ServiceCtx,
+        action: &'a str,
+        _params: &'a Value,
+    ) -> BoxFuture<'a, ProvisionResult<Value>> {
+        Box::pin(async move {
+            match action {
+                "login" => {
+                    if let Some(u) = pelty_provisioning::sso::template_url(server, svc, "") {
+                        return Ok(json!({ "url": u }));
+                    }
+                    Ok(json!({
+                        "url": format!("{}/login/", server.base_url.trim_end_matches('/'))
+                    }))
+                }
+                _ => Err(ProvisionError::Config(format!("unknown action {action}"))),
+            }
+        })
     }
 
     fn test_connection<'a>(&'a self, server: &'a ServerConn) -> BoxFuture<'a, ProvisionResult<()>> {
@@ -244,6 +267,15 @@ impl ProvisioningModule for IspConfig {
         svc: &'a ServiceCtx,
         token: &'a str,
     ) -> BoxFuture<'a, ProvisionResult<Option<String>>> {
-        Box::pin(async move { Ok(pelty_provisioning::sso::template_url(server, svc, token)) })
+        Box::pin(async move {
+            if let Some(u) = pelty_provisioning::sso::template_url(server, svc, token) {
+                return Ok(Some(u));
+            }
+            let _ = svc;
+            Ok(Some(format!(
+                "{}/login/",
+                server.base_url.trim_end_matches('/')
+            )))
+        })
     }
 }
